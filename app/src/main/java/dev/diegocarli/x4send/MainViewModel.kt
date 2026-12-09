@@ -53,6 +53,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val showGuide = MutableStateFlow(!prefs.guideSeen)
     val jobs = MutableStateFlow<List<UploadJob>>(emptyList())
 
+    /** Tema: 0 = sistema, 1 = chiaro, 2 = scuro. */
+    val theme = MutableStateFlow(prefs.theme)
+
+    /** Scheda da aprire (es. "Invii" dopo una condivisione da un'altra app). */
+    val tabRequest = MutableStateFlow<Int?>(null)
+
     val libPath = MutableStateFlow("/")
     val libItems = MutableStateFlow<List<RemoteFile>>(emptyList())
     val libBusy = MutableStateFlow(false)
@@ -86,6 +92,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoSort(v: Boolean) {
         autoSort.value = v
         prefs.autoSort = v
+    }
+
+    fun setTheme(v: Int) {
+        theme.value = v
+        prefs.theme = v
     }
 
     fun openGuide() {
