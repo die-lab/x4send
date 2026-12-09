@@ -226,6 +226,41 @@ class X4Client(private val ctx: Context) {
         postForm(host, "move", "path" to path, "dest" to destFolder)
     }
 
+    /**
+     * Scarica un file dall'X4 (GET /download?path=...), nei firmware CrossPoint che lo prevedono.
+     * [onProgress] riceve i byte letti finora.
+     */
+    suspend fun download(host: String, path: String, dest: java.io.File, onProgress: (Long) -> Unit): Long =
+        withContext(Dispatchers.IO) {
+            val url = "http://${clean(host)}/download".toHttpUrl().newBuilder()
+                .addQueryParameter("path", path)
+                .build()
+            withNet { c ->
+                c.newCall(Request.Builder().url(url).build()).await().use { r ->
+                    if (r.code == 404 || r.code == 405) {
+                        throw IOException("Questo firmware dell'X4 non permette di scaricare i file: aggiorna CrossPoint Reader")
+                    }
+                    if (!r.isSuccessful) throw IOException(r.body?.string()?.ifBlank { null } ?: "HTTP ${r.code}")
+                    val body = r.body ?: throw IOException("Risposta vuota")
+                    var total = 0L
+                    dest.parentFile?.mkdirs()
+                    body.byteStream().use { input ->
+                        dest.outputStream().use { out ->
+                            val buf = ByteArray(HTTP_CHUNK)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                total += n
+                                onProgress(total)
+                            }
+                        }
+                    }
+                    total
+                }
+            }
+        }
+
     suspend fun delete(host: String, path: String, isDir: Boolean) {
         postForm(host, "delete", "path" to path, "type" to if (isDir) "folder" else "file")
     }

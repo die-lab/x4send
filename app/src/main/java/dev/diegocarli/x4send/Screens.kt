@@ -1,6 +1,9 @@
 package dev.diegocarli.x4send
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -293,6 +296,18 @@ fun LibraryScreen(
     val folder by vm.folder.collectAsStateWithLifecycle()
     val autoSort by vm.autoSort.collectAsStateWithLifecycle()
     val moveItem by vm.moveItem.collectAsStateWithLifecycle()
+    val opening by vm.opening.collectAsStateWithLifecycle()
+    val openReady by vm.openReady.collectAsStateWithLifecycle()
+    val openError by vm.openError.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+
+    LaunchedEffect(openReady) {
+        openReady?.let { file ->
+            vm.openReady.value = null
+            val msg = launchReader(ctx, file)
+            if (msg != null) vm.openError.value = msg
+        }
+    }
 
     var actionsFor by remember { mutableStateOf<RemoteFile?>(null) }
     var toDelete by remember { mutableStateOf<RemoteFile?>(null) }
@@ -383,7 +398,10 @@ fun LibraryScreen(
                         }
                         items(files, key = { "f/" + it.name }) { f ->
                             Column(
-                                Modifier.combinedClickable(onClick = { actionsFor = f }, onLongClick = { actionsFor = f }),
+                                Modifier.combinedClickable(
+                                    onClick = { if (canOpenOnPhone(f.name)) vm.openOnPhone(f) else actionsFor = f },
+                                    onLongClick = { actionsFor = f },
+                                ),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Cover(f.name, toneFor(f.name))
@@ -484,6 +502,14 @@ fun LibraryScreen(
                         }) { Text("Apri", color = Ink) }
                     } else {
                         Text(fmtSize(f.size), color = Muted, fontSize = 13.sp)
+                        if (canOpenOnPhone(f.name)) {
+                            TextButton(onClick = {
+                                actionsFor = null
+                                vm.openOnPhone(f)
+                            }) { Text("Apri sul telefono", color = Ink, fontWeight = FontWeight.SemiBold) }
+                        } else {
+                            Text("I file XTC sono impaginati per l'X4 e non si aprono sul telefono.", fontSize = 12.sp, color = Muted)
+                        }
                         TextButton(onClick = {
                             actionsFor = null
                             renameText = f.name
@@ -532,6 +558,35 @@ fun LibraryScreen(
     }
 
     moveItem?.let { f -> MoveDialog(vm, f) }
+
+    opening?.let { (name, bytes) ->
+        val total = entries.firstOrNull { it.name == name }?.size ?: 0L
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Apro sul telefono", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(name, fontFamily = FontFamily.Serif)
+                    if (total > 0) {
+                        LinearProgressIndicator(progress = { (bytes.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = Ink, trackColor = Track)
+                        Text("${fmtSize(bytes)} di ${fmtSize(total)}", fontSize = 12.sp, color = Muted)
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Ink, trackColor = Track)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = vm::cancelOpen) { Text("Annulla", color = Ink) } },
+        )
+    }
+
+    openError?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { vm.openError.value = null },
+            title = { Text("Non riesco ad aprirlo", style = MaterialTheme.typography.titleMedium) },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { vm.openError.value = null }) { Text("Ok", color = Ink) } },
+        )
+    }
 
     toDelete?.let { f ->
         AlertDialog(
@@ -880,4 +935,44 @@ private fun GuideDialog(onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Ho capito", color = Ink) } },
     )
+}
+
+private fun canOpenOnPhone(name: String) = name.substringAfterLast('.', "").lowercase() !in setOf("xtc", "xtch")
+
+/** Tipo MIME per le app di lettura, dall'estensione del file. */
+private fun mimeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+    "epub" -> "application/epub+zip"
+    "txt" -> "text/plain"
+    "md" -> "text/markdown"
+    "html", "htm" -> "text/html"
+    "pdf" -> "application/pdf"
+    "bmp" -> "image/bmp"
+    "jpg", "jpeg" -> "image/jpeg"
+    "png" -> "image/png"
+    else -> "application/octet-stream"
+}
+
+/**
+ * Passa il file scaricato a un'app di lettura installata (Play Libri, ReadEra, Librera...).
+ * Ritorna un messaggio d'errore da mostrare, oppure null se un'app si e' aperta.
+ */
+private fun launchReader(ctx: android.content.Context, file: File): String? {
+    val ext = file.extension.lowercase()
+    if (ext == "xtc" || ext == "xtch") {
+        return "I file XTC/XTCH sono pagine gia' impaginate per lo schermo dell'X4: nessuna app del telefono sa aprirli."
+    }
+    val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
+    val view = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, mimeFor(file.name))
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    return try {
+        ctx.startActivity(view)
+        null
+    } catch (e: ActivityNotFoundException) {
+        if (ext == "epub") {
+            "Sul telefono non c'e' un'app che legge gli EPUB. Installane una (per esempio Google Play Libri, ReadEra o Librera) e riprova."
+        } else {
+            "Sul telefono non c'e' un'app che apre i file .$ext."
+        }
+    }
 }

@@ -64,6 +64,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val libBusy = MutableStateFlow(false)
     val libError = MutableStateFlow<String?>(null)
 
+    /** Libro da aprire sul telefono: nome del file e byte scaricati (null = nessun download in corso). */
+    val opening = MutableStateFlow<Pair<String, Long>?>(null)
+
+    /** File scaricato e pronto da passare a un'app di lettura. */
+    val openReady = MutableStateFlow<File?>(null)
+
+    /** Errore dell'ultima apertura sul telefono. */
+    val openError = MutableStateFlow<String?>(null)
+
     /** true se l'ultimo caricamento della libreria e' riuscito (l'X4 risponde). */
     val libOk = MutableStateFlow(false)
 
@@ -334,6 +343,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (p == "/") return
         libPath.value = p.substringBeforeLast('/').ifEmpty { "/" }
         refreshLib()
+    }
+
+    private var openJob: Job? = null
+
+    /** Scarica il file dall'X4 nella cache e lo prepara per un'app di lettura sul telefono. */
+    fun openOnPhone(f: RemoteFile) {
+        openJob?.cancel()
+        openJob = viewModelScope.launch {
+            opening.value = f.name to 0L
+            openError.value = null
+            val dir = File(ctx.cacheDir, "aperti").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }
+            val dest = File(dir, f.name.replace('/', '_'))
+            try {
+                client.download(host.value, join(libPath.value, f.name), dest) { n -> opening.value = f.name to n }
+                openReady.value = dest
+            } catch (e: CancellationException) {
+                dest.delete()
+                throw e
+            } catch (e: Exception) {
+                dest.delete()
+                openError.value = describe(e)
+            } finally {
+                opening.value = null
+            }
+        }
+    }
+
+    fun cancelOpen() {
+        openJob?.cancel()
+        opening.value = null
     }
 
     fun deleteRemote(f: RemoteFile) {
