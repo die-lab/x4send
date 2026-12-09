@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
         }
         if (uris.isNotEmpty()) {
             vm.enqueue(uris)
-            vm.tabRequest.value = TAB_SENDS
+            vm.openQueue.value = true
         }
     }
 }

@@ -56,13 +56,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Tema: 0 = sistema, 1 = chiaro, 2 = scuro. */
     val theme = MutableStateFlow(prefs.theme)
 
-    /** Scheda da aprire (es. "Invii" dopo una condivisione da un'altra app). */
-    val tabRequest = MutableStateFlow<Int?>(null)
+    /** Apre il pannello della coda (es. dopo una condivisione da un'altra app). */
+    val openQueue = MutableStateFlow(false)
 
     val libPath = MutableStateFlow("/")
     val libItems = MutableStateFlow<List<RemoteFile>>(emptyList())
     val libBusy = MutableStateFlow(false)
     val libError = MutableStateFlow<String?>(null)
+
+    /** true se l'ultimo caricamento della libreria e' riuscito (l'X4 risponde). */
+    val libOk = MutableStateFlow(false)
 
     /** Selettore della cartella di destinazione per "Sposta". */
     val moveItem = MutableStateFlow<RemoteFile?>(null)
@@ -308,10 +311,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 libItems.value = client.list(host.value, libPath.value)
                     .sortedWith(compareByDescending<RemoteFile> { it.isDir }.thenBy { it.name.lowercase() })
+                libOk.value = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 libItems.value = emptyList()
+                libOk.value = false
                 libError.value = describe(e)
             } finally {
                 libBusy.value = false
