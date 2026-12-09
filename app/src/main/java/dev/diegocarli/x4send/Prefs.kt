@@ -24,4 +24,9 @@ class Prefs(ctx: Context) {
     var guideSeen: Boolean
         get() = sp.getBoolean("guideSeen", false)
         set(v) = sp.edit().putBoolean("guideSeen", v).apply()
+
+    /** 0 = segui il sistema, 1 = chiaro, 2 = scuro. */
+    var theme: Int
+        get() = sp.getInt("theme", 0)
+        set(v) = sp.edit().putInt("theme", v).apply()
 }
