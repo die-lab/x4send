@@ -129,15 +129,12 @@ fun App(vm: MainViewModel, dark: Boolean) {
     val connection by vm.connection.collectAsStateWithLifecycle()
     val showGuide by vm.showGuide.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) { vm.refreshLib() }
     LaunchedEffect(openQueue) {
         if (openQueue) {
             sheet = Sheet.Queue
             vm.openQueue.value = false
         }
     }
-    // Appena il collegamento riesce, ricarica la libreria.
-    LaunchedEffect(connection) { if (isConnected(connection)) vm.refreshLib() }
 
     // Surface imposta anche il colore del testo (onBackground): senza, il testo resta nero nel tema scuro.
     Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
@@ -321,8 +318,8 @@ fun LibraryScreen(
     val picker = rememberPicker { vm.enqueue(it, folder = if (atRoot) null else path) }
 
     // La libreria ha risposto almeno una volta: allora l'X4 e' raggiungibile.
-    val libOk by vm.libOk.collectAsStateWithLifecycle()
-    val reachable = libOk && error == null
+    val conn by vm.conn.collectAsStateWithLifecycle()
+    val reachable = conn == Conn.Connected
     val dirs = entries.filter { it.isDir }
     val files = entries.filter { !it.isDir }
 
@@ -350,7 +347,12 @@ fun LibraryScreen(
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                if (busy) "Collegamento a $host…" else if (reachable) "X4 collegato · $host" else "X4 non collegato",
+                when (conn) {
+                    Conn.Connected -> "X4 collegato · $host"
+                    Conn.Connecting, Conn.Unknown -> "Collegamento a $host…"
+                    Conn.Searching -> "Cerco l'X4 sulla rete…"
+                    Conn.Offline -> "X4 non trovato · riprovo da solo"
+                },
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -360,15 +362,21 @@ fun LibraryScreen(
         }
         HorizontalDivider(thickness = 1.dp, color = Rule)
 
-        if (busy) {
+        if (busy || conn == Conn.Connecting || conn == Conn.Searching) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp), color = Ink, trackColor = Track)
         } else {
             Spacer(Modifier.height(2.dp))
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (!busy && error != null && entries.isEmpty()) {
-                ConnectPanel(error!!, onSearch = vm::discover, onOpenConnection = onOpenConnection, onGuide = vm::openGuide)
+            if (entries.isEmpty() && (conn == Conn.Offline || conn == Conn.Searching || (!busy && error != null))) {
+                ConnectPanel(
+                    if (conn == Conn.Searching) "Sto cercando l'X4 sulla rete…" else error ?: connection,
+                    searching = conn == Conn.Searching,
+                    onSearch = vm::discover,
+                    onOpenConnection = onOpenConnection,
+                    onGuide = vm::openGuide,
+                )
             } else {
                 Column(Modifier.fillMaxSize()) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
@@ -627,7 +635,7 @@ fun LibraryScreen(
 
 /** Al posto della griglia quando l'X4 non risponde: spiega cosa fare, senza mandare l'utente altrove. */
 @Composable
-private fun ConnectPanel(error: String, onSearch: () -> Unit, onOpenConnection: () -> Unit, onGuide: () -> Unit) {
+private fun ConnectPanel(error: String, searching: Boolean, onSearch: () -> Unit, onOpenConnection: () -> Unit, onGuide: () -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -640,7 +648,10 @@ private fun ConnectPanel(error: String, onSearch: () -> Unit, onOpenConnection: 
             fontSize = 15.sp,
             lineHeight = 24.sp,
         )
-        Button(onClick = onSearch, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Cerca X4", fontSize = 16.sp) }
+        Button(onClick = onSearch, enabled = !searching, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Text(if (searching) "Ricerca in corso…" else "Cerca X4", fontSize = 16.sp)
+        }
+        Text("Riprovo anche da solo per un paio di minuti, e appena il telefono si collega a un WiFi.", fontSize = 12.sp, color = Muted, lineHeight = 17.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(onClick = onOpenConnection, shape = RoundedCornerShape(4.dp), modifier = Modifier.weight(1f)) { Text("Scrivi indirizzo", color = Ink) }
             OutlinedButton(onClick = onGuide, shape = RoundedCornerShape(4.dp), modifier = Modifier.weight(1f)) { Text("Guida", color = Ink) }

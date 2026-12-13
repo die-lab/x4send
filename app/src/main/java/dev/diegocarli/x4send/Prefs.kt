@@ -29,4 +29,9 @@ class Prefs(ctx: Context) {
     var theme: Int
         get() = sp.getInt("theme", 0)
         set(v) = sp.edit().putInt("theme", v).apply()
+
+    /** Ultimi indirizzi a cui l'X4 ha risposto, dal piu' recente (servono a ritrovarlo subito). */
+    var knownHosts: List<String>
+        get() = sp.getString("knownHosts", "")!!.split(',').filter { it.isNotBlank() }
+        set(v) = sp.edit().putString("knownHosts", v.distinct().take(6).joinToString(",")).apply()
 }

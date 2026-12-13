@@ -21,6 +21,9 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
+/** Stato del collegamento con l'X4, mostrato nella riga in alto. */
+enum class Conn { Unknown, Connecting, Searching, Connected, Offline }
+
 enum class JobState { Queued, Converting, Uploading, Done, Failed }
 
 data class UploadJob(
@@ -50,6 +53,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val fast = MutableStateFlow(prefs.fast)
     val autoSort = MutableStateFlow(prefs.autoSort)
     val connection = MutableStateFlow("Non verificata")
+    val conn = MutableStateFlow(Conn.Unknown)
     val showGuide = MutableStateFlow(!prefs.guideSeen)
     val jobs = MutableStateFlow<List<UploadJob>>(emptyList())
 
@@ -120,23 +124,127 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.guideSeen = true
     }
 
-    /** Cerca l'X4 sulla rete (utile con l'hotspot del telefono, dove l'IP cambia). */
+    private var lastOk = 0L
+    private var connectJob: Job? = null
+
+    private fun markOk(h: String) {
+        conn.value = Conn.Connected
+        lastOk = System.currentTimeMillis()
+        prefs.knownHosts = listOf(h) + prefs.knownHosts
+    }
+
+    /**
+     * Si assicura che l'X4 risponda: prova l'indirizzo salvato e, se non va, lo cerca sulla rete
+     * (gli IP dell'hotspot cambiano spesso) e aggiorna l'indirizzo. Ritorna true se l'ha trovato.
+     */
+    private suspend fun ensureConnected(force: Boolean = false): Boolean {
+        if (!force && conn.value == Conn.Connected && System.currentTimeMillis() - lastOk < 20_000) return true
+        conn.value = Conn.Connecting
+        val h = host.value
+        val direct = try {
+            client.status(h)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (direct != null) {
+            connection.value = "OK - firmware ${direct.version} - ${direct.mode} - ${direct.ip}"
+            markOk(h)
+            return true
+        }
+        conn.value = Conn.Searching
+        connection.value = "Ricerca dell'X4 sulla rete..."
+        val found = try {
+            client.discover(known = prefs.knownHosts.filter { it != h })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        return if (found != null) {
+            setHost(found.first)
+            connection.value = "Trovato: ${found.first} - firmware ${found.second.version} - ${found.second.mode}"
+            markOk(found.first)
+            true
+        } else {
+            conn.value = Conn.Offline
+            connection.value = "X4 non trovato: sull'X4 e' aperto File Transfer? Altrimenti scrivi l'IP che mostra"
+            false
+        }
+    }
+
+    /**
+     * Collegamento automatico: all'avvio e quando l'app torna in primo piano. Se l'X4 non c'e',
+     * riprova da solo per un paio di minuti (il tempo di accendere hotspot o File Transfer).
+     */
+    private var lastAuto = 0L
+
+    fun autoConnect() {
+        if (connectJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (now - lastAuto < 15_000 && conn.value == Conn.Offline) return
+        lastAuto = now
+        connectJob = viewModelScope.launch {
+            var tries = 0
+            while (true) {
+                if (ensureConnected(force = true)) {
+                    refreshLib()
+                    return@launch
+                }
+                tries++
+                if (tries >= 12) return@launch
+                kotlinx.coroutines.delay(if (tries < 4) 5_000L else 10_000L)
+            }
+        }
+    }
+
+    /** L'app torna in primo piano: ricollega se e' passato del tempo o non c'era l'X4. */
+    fun onResume() {
+        if (conn.value != Conn.Connected || System.currentTimeMillis() - lastOk > 60_000) {
+            lastAuto = 0
+            autoConnect()
+        }
+    }
+
+    /** Quando compare un WiFi (o si riaggancia), riprova subito se l'X4 mancava. */
+    private val netCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            if (conn.value != Conn.Connected) {
+                lastAuto = 0
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(1_500)
+                    autoConnect()
+                }
+            }
+        }
+    }
+
+    init {
+        try {
+            val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+            val req = android.net.NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm?.registerNetworkCallback(req, netCallback)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onCleared() {
+        try {
+            ctx.getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(netCallback)
+        } catch (_: Exception) {
+        }
+        super.onCleared()
+    }
+
+    /** "Cerca X4": ricerca subito, interrompendo l'attesa del collegamento automatico. */
     fun discover() {
-        viewModelScope.launch {
-            connection.value = "Ricerca dell'X4 sulla rete..."
-            val found = try {
-                client.discover()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
-            }
-            connection.value = if (found != null) {
-                setHost(found.first)
-                "Trovato: ${found.first} - firmware ${found.second.version} - ${found.second.mode}"
-            } else {
-                "X4 non trovato: sull'X4 e' aperto File Transfer? Altrimenti scrivi l'IP che mostra"
-            }
+        connectJob?.cancel()
+        connectJob = viewModelScope.launch {
+            if (ensureConnected(force = true)) refreshLib()
         }
     }
 
@@ -145,6 +253,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             connection.value = "Connessione..."
             connection.value = try {
                 val s = client.status(host.value)
+                markOk(host.value)
+                refreshLib()
                 buildString {
                     append("OK - firmware ${s.version} - ${s.mode} - ${s.ip}")
                     if (s.mode == "STA") append(" - ${s.rssi} dBm")
@@ -152,6 +262,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                conn.value = Conn.Offline
                 "Errore: ${describe(e)}"
             }
         }
@@ -196,6 +307,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun runJob(job: UploadJob) {
         patch(job.id) { it.copy(state = JobState.Uploading, sent = 0, error = null, converted = null) }
+        ensureConnected()
         var temp: File? = null
         val started = System.currentTimeMillis()
         try {
@@ -258,18 +370,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            if (fast.value) {
-                try {
-                    client.uploadWs(host.value, target, sendName, finalSize, finalOpener, progress)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Il WebSocket non ha funzionato: ripiega sull'upload HTTP classico.
-                    last = 0
+            suspend fun send() {
+                if (fast.value) {
+                    try {
+                        client.uploadWs(host.value, target, sendName, finalSize, finalOpener, progress)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Il WebSocket non ha funzionato: ripiega sull'upload HTTP classico.
+                        last = 0
+                        client.uploadHttp(host.value, target, sendName, finalSize, finalOpener, progress)
+                    }
+                } else {
                     client.uploadHttp(host.value, target, sendName, finalSize, finalOpener, progress)
                 }
-            } else {
-                client.uploadHttp(host.value, target, sendName, finalSize, finalOpener, progress)
+            }
+            try {
+                send()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Rete caduta o IP cambiato: ritrova l'X4 e riprova una volta da capo.
+                if (!isNetworkError(e) || !ensureConnected(force = true)) throw e
+                last = 0
+                patch(job.id) { it.copy(sent = 0) }
+                send()
             }
             val elapsed = System.currentTimeMillis() - started
             patch(job.id) { it.copy(state = JobState.Done, sent = finalSize, size = finalSize, millis = elapsed) }
@@ -321,12 +446,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 libItems.value = client.list(host.value, libPath.value)
                     .sortedWith(compareByDescending<RemoteFile> { it.isDir }.thenBy { it.name.lowercase() })
                 libOk.value = true
+                markOk(host.value)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 libItems.value = emptyList()
                 libOk.value = false
                 libError.value = describe(e)
+                if (isNetworkError(e)) {
+                    conn.value = Conn.Offline
+                    autoConnect()
+                }
             } finally {
                 libBusy.value = false
             }
@@ -480,10 +610,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return s.ifEmpty { "/" }
     }
 
+    /** Errori di rete (non risposte dell'X4): conviene ritrovare l'X4 e riprovare. */
+    private fun isNetworkError(e: Throwable): Boolean =
+        e !is HttpError && (e is IOException || e.cause is IOException)
+
     private fun describe(e: Throwable): String = when (e) {
         is UnknownHostException -> "indirizzo non trovato: usa l'IP mostrato sullo schermo dell'X4"
         is SocketTimeoutException -> "timeout: l'X4 e' in modalita' File Transfer e sullo stesso WiFi?"
-        is ConnectException, is NoRouteToHostException -> "X4 non raggiungibile: controlla WiFi e modalita' File Transfer"
+        is ConnectException ->
+            if (e.message.orEmpty().contains("ECONNREFUSED")) "l'X4 c'e' ma non accetta connessioni: riapri File Transfer sull'X4"
+            else "X4 non raggiungibile: controlla WiFi/hotspot e che sull'X4 sia aperto File Transfer"
+        is NoRouteToHostException -> "X4 non raggiungibile: il telefono non e' sulla stessa rete dell'X4"
         is SecurityException -> "permesso di lettura scaduto: riseleziona il file"
         is OutOfMemoryError -> "file troppo grande da convertire sul telefono"
         else -> translate(e.message ?: e.javaClass.simpleName)

@@ -59,6 +59,9 @@ data class Status(
 
 data class RemoteFile(val name: String, val size: Long, val isDir: Boolean)
 
+/** Risposta HTTP con errore dall'X4: la rete funziona, quindi non ha senso riprovare. */
+class HttpError(val code: Int, message: String) : IOException(message)
+
 /**
  * Client per il web server di CrossPoint Reader (HTTP porta 80, WebSocket porta 81).
  * Specifiche: docs/webserver-endpoints.md del repo crosspoint-reader.
@@ -75,9 +78,12 @@ class X4Client(private val ctx: Context) {
         private val SKIP_IF = listOf("rmnet", "ccmni", "tun", "ppp", "dummy", "clat", "v4-", "ipsec", "lo")
     }
 
-    /** Diventa true se Android rifiuta di legare i socket al WiFi (es. VPN): da li' in poi si usa la rete normale. */
+    /**
+     * Rete WiFi su cui Android ha rifiutato di legare i socket (es. VPN attiva): per quella rete si usa
+     * la rete normale. Vale solo finche' resta la stessa rete: con un nuovo WiFi o hotspot si riprova.
+     */
     @Volatile
-    private var bindBroken = false
+    private var bindBrokenOn: Network? = null
 
     private fun clean(host: String): String =
         host.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
@@ -91,7 +97,28 @@ class X4Client(private val ctx: Context) {
         }
     }
 
-    private fun boundNetwork(): Network? = if (bindBroken) null else wifi()
+    private fun boundNetwork(): Network? = wifi()?.takeIf { it != bindBrokenOn }
+
+    /**
+     * Ripete le richieste che si possono rifare senza danni (stato, elenco, download) quando la rete
+     * inciampa: l'ESP32 dell'X4 a volte perde la prima richiesta mentre esce dal risparmio energetico.
+     */
+    private suspend fun <T> retrying(attempts: Int = 3, block: suspend () -> T): T {
+        var wait = 300L
+        repeat(attempts - 1) {
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpError) {
+                throw e
+            } catch (e: IOException) {
+                delay(wait)
+                wait *= 3
+            }
+        }
+        return block()
+    }
 
     private fun isBindError(e: Throwable): Boolean {
         var t: Throwable? = e
@@ -115,7 +142,7 @@ class X4Client(private val ctx: Context) {
             block(http(n))
         } catch (e: IOException) {
             if (!isBindError(e)) throw e
-            bindBroken = true
+            bindBrokenOn = n
             block(http(null))
         }
     }
@@ -154,11 +181,13 @@ class X4Client(private val ctx: Context) {
         })
     }
 
-    suspend fun status(host: String): Status = withContext(Dispatchers.IO) {
+    suspend fun status(host: String): Status = retrying { statusOnce(host) }
+
+    private suspend fun statusOnce(host: String): Status = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("http://${clean(host)}/api/status").build()
         withNet { c ->
             c.newCall(req).await().use { r ->
-                if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+                if (!r.isSuccessful) throw HttpError(r.code, "HTTP ${r.code}")
                 val j = JSONObject(r.body?.string().orEmpty())
                 Status(
                     version = j.optString("version", "?"),
@@ -172,14 +201,16 @@ class X4Client(private val ctx: Context) {
         }
     }
 
-    suspend fun list(host: String, path: String): List<RemoteFile> = withContext(Dispatchers.IO) {
+    suspend fun list(host: String, path: String): List<RemoteFile> = retrying { listOnce(host, path) }
+
+    private suspend fun listOnce(host: String, path: String): List<RemoteFile> = withContext(Dispatchers.IO) {
         val url = "http://${clean(host)}/api/files".toHttpUrl().newBuilder()
             .addQueryParameter("path", path)
             .build()
         withNet { c ->
             c.newCall(Request.Builder().url(url).build()).await().use { r ->
                 val text = r.body?.string().orEmpty()
-                if (!r.isSuccessful) throw IOException(text.ifBlank { "HTTP ${r.code}" })
+                if (!r.isSuccessful) throw HttpError(r.code, text.ifBlank { "HTTP ${r.code}" })
                 val arr = JSONArray(text)
                 List(arr.length()) { i ->
                     val o = arr.getJSONObject(i)
@@ -197,7 +228,7 @@ class X4Client(private val ctx: Context) {
             withNet { c ->
                 c.newCall(req).await().use { r ->
                     val text = r.body?.string().orEmpty()
-                    if (!r.isSuccessful) throw IOException(text.ifBlank { "HTTP ${r.code}" })
+                    if (!r.isSuccessful) throw HttpError(r.code, text.ifBlank { "HTTP ${r.code}" })
                     text
                 }
             }
@@ -231,6 +262,9 @@ class X4Client(private val ctx: Context) {
      * [onProgress] riceve i byte letti finora.
      */
     suspend fun download(host: String, path: String, dest: java.io.File, onProgress: (Long) -> Unit): Long =
+        retrying { downloadOnce(host, path, dest, onProgress) }
+
+    private suspend fun downloadOnce(host: String, path: String, dest: java.io.File, onProgress: (Long) -> Unit): Long =
         withContext(Dispatchers.IO) {
             val url = "http://${clean(host)}/download".toHttpUrl().newBuilder()
                 .addQueryParameter("path", path)
@@ -238,9 +272,9 @@ class X4Client(private val ctx: Context) {
             withNet { c ->
                 c.newCall(Request.Builder().url(url).build()).await().use { r ->
                     if (r.code == 404 || r.code == 405) {
-                        throw IOException("Questo firmware dell'X4 non permette di scaricare i file: aggiorna CrossPoint Reader")
+                        throw HttpError(r.code, "Questo firmware dell'X4 non permette di scaricare i file: aggiorna CrossPoint Reader")
                     }
-                    if (!r.isSuccessful) throw IOException(r.body?.string()?.ifBlank { null } ?: "HTTP ${r.code}")
+                    if (!r.isSuccessful) throw HttpError(r.code, r.body?.string()?.ifBlank { null } ?: "HTTP ${r.code}")
                     val body = r.body ?: throw IOException("Risposta vuota")
                     var total = 0L
                     dest.parentFile?.mkdirs()
@@ -302,7 +336,7 @@ class X4Client(private val ctx: Context) {
         withNet { c ->
             c.newCall(req).await().use { r ->
                 val text = r.body?.string().orEmpty()
-                if (!r.isSuccessful) throw IOException(text.ifBlank { "HTTP ${r.code}" })
+                if (!r.isSuccessful) throw HttpError(r.code, text.ifBlank { "HTTP ${r.code}" })
                 Unit
             }
         }
@@ -393,28 +427,60 @@ class X4Client(private val ctx: Context) {
     // ---------------------------------------------------------------- ricerca dell'X4
 
     /**
-     * Cerca l'X4: prima crosspoint.local, poi scandisce le reti locali del telefono
-     * (WiFi a cui e' collegato o hotspot che sta condividendo) sulla porta 80.
+     * Cerca l'X4 provando, in quest'ordine: gli indirizzi gia' noti (l'ultimo che ha funzionato),
+     * crosspoint.local e, in parallelo, una scansione delle reti locali del telefono (WiFi a cui e'
+     * collegato o hotspot che sta condividendo) sulla porta 80. Vince il primo che risponde.
      */
-    suspend fun discover(): Pair<String, Status>? = withContext(Dispatchers.IO) {
-        tryStatus("crosspoint.local")?.let { return@withContext "crosspoint.local" to it }
-        val candidates = localSubnets()
-            .flatMap { (prefix, own) -> (1..254).map { "$prefix.$it" }.filter { it != own } }
-            .distinct()
-        if (candidates.isEmpty()) return@withContext null
-        val sem = Semaphore(48)
-        val open = coroutineScope {
-            candidates.map { ip -> async { sem.withPermit { if (portOpen(ip)) ip else null } } }.awaitAll().filterNotNull()
+    suspend fun discover(known: List<String> = emptyList()): Pair<String, Status>? = withContext(Dispatchers.IO) {
+        bindBrokenOn = null
+        for (h in known.distinct()) {
+            quickStatus(h)?.let { return@withContext h to it }
         }
-        for (ip in open) {
-            tryStatus(ip)?.let { return@withContext ip to it }
+        val found = CompletableDeferred<Pair<String, Status>?>()
+        coroutineScope {
+            val mdns = async {
+                tryStatus("crosspoint.local")?.let { found.complete("crosspoint.local" to it) }
+            }
+            val scan = async {
+                val skip = known.toSet()
+                val candidates = localSubnets()
+                    .flatMap { (prefix, own) ->
+                        // .1 e i primi indirizzi prima: sugli hotspot i client ricevono IP bassi.
+                        (1..254).map { "$prefix.$it" }.filter { it != own && it !in skip }
+                    }
+                    .distinct()
+                // Due passate: l'ESP32 in risparmio energetico a volte non risponde alla prima.
+                for (timeout in listOf(600, 1500)) {
+                    if (found.isCompleted) break
+                    val sem = Semaphore(64)
+                    candidates.map { ip ->
+                        async {
+                            sem.withPermit {
+                                if (!found.isCompleted && portOpen(ip, timeout)) {
+                                    tryStatus(ip)?.let { found.complete(ip to it) }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+            val all = async {
+                mdns.await()
+                scan.await()
+                found.complete(null)
+            }
+            val result = found.await()
+            mdns.cancel()
+            scan.cancel()
+            all.cancel()
+            result
         }
-        null
     }
 
-    private suspend fun tryStatus(host: String): Status? = withTimeoutOrNull(4_000) {
+    /** Controllo rapido di un indirizzo gia' noto, senza ripetizioni. */
+    private suspend fun quickStatus(host: String): Status? = withTimeoutOrNull(2_500) {
         try {
-            status(host)
+            statusOnce(host)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -422,16 +488,27 @@ class X4Client(private val ctx: Context) {
         }
     }
 
-    private fun portOpen(ip: String): Boolean {
-        val bound = boundNetwork()?.socketFactory
+    private suspend fun tryStatus(host: String): Status? = withTimeoutOrNull(5_000) {
+        try {
+            statusOnce(host)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun portOpen(ip: String, timeout: Int): Boolean {
+        val net = boundNetwork()
+        val bound = net?.socketFactory
         return try {
-            connect(bound ?: SocketFactory.getDefault(), ip)
+            connect(bound ?: SocketFactory.getDefault(), ip, timeout)
             true
         } catch (e: IOException) {
-            if (bound != null && isBindError(e)) {
-                bindBroken = true
+            if (net != null && isBindError(e)) {
+                bindBrokenOn = net
                 try {
-                    connect(SocketFactory.getDefault(), ip)
+                    connect(SocketFactory.getDefault(), ip, timeout)
                     true
                 } catch (_: IOException) {
                     false
@@ -442,9 +519,9 @@ class X4Client(private val ctx: Context) {
         }
     }
 
-    private fun connect(factory: SocketFactory, ip: String) {
+    private fun connect(factory: SocketFactory, ip: String, timeout: Int) {
         val s: Socket = factory.createSocket()
-        s.use { it.connect(InetSocketAddress(ip, 80), 400) }
+        s.use { it.connect(InetSocketAddress(ip, 80), timeout) }
     }
 
     /** Coppie (prefisso /24, IP del telefono) per le interfacce locali utili. */
