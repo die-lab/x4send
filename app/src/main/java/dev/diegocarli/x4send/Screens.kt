@@ -64,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -118,7 +119,7 @@ private fun rememberPicker(onPicked: (List<android.net.Uri>) -> Unit) =
         }
     }
 
-private enum class Sheet { None, Connection, Queue, Settings }
+private enum class Sheet { None, Connection, Queue, Settings, Wallpapers }
 
 // ---------------------------------------------------------------- struttura
 
@@ -145,6 +146,10 @@ fun App(vm: MainViewModel, dark: Boolean) {
                 onOpenConnection = { sheet = Sheet.Connection },
                 onOpenQueue = { sheet = Sheet.Queue },
                 onOpenSettings = { sheet = Sheet.Settings },
+                onOpenWallpapers = {
+                    vm.loadWallpapers()
+                    sheet = Sheet.Wallpapers
+                },
             )
         }
     }
@@ -153,6 +158,7 @@ fun App(vm: MainViewModel, dark: Boolean) {
         Sheet.Connection -> CartaSheet(onDismiss = { sheet = Sheet.None }) { ConnectionSheet(vm) }
         Sheet.Queue -> CartaSheet(onDismiss = { sheet = Sheet.None }) { QueueSheet(vm) }
         Sheet.Settings -> CartaSheet(onDismiss = { sheet = Sheet.None }) { SettingsSheet(vm) }
+        Sheet.Wallpapers -> CartaSheet(onDismiss = { sheet = Sheet.None }) { WallpapersSheet(vm) }
         Sheet.None -> {}
     }
 
@@ -282,6 +288,7 @@ fun LibraryScreen(
     onOpenConnection: () -> Unit,
     onOpenQueue: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenWallpapers: () -> Unit,
 ) {
     val host by vm.host.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
@@ -446,6 +453,9 @@ fun LibraryScreen(
                 } else {
                     error?.let { e ->
                         item(span = { GridItemSpan(maxLineSpan) }) { Text(e, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+                    }
+                    if (atRoot && reachable) {
+                        item(span = { GridItemSpan(maxLineSpan) }) { WallpapersEntry(onOpenWallpapers) }
                     }
                     if (dirs.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Cartelle", "${dirs.size}") }
@@ -683,6 +693,171 @@ fun LibraryScreen(
             },
             dismissButton = { TextButton(onClick = { showMkdir = false }) { Text("Annulla", color = Ink) } },
         )
+    }
+}
+
+@Composable
+private fun PictureIcon(color: Color) {
+    Canvas(Modifier.size(22.dp)) {
+        val w = size.width
+        val st = 1.4.dp.toPx()
+        drawRect(color, topLeft = Offset(w * 0.12f, w * 0.18f), size = Size(w * 0.76f, w * 0.64f), style = Stroke(st))
+        val p = Path().apply {
+            moveTo(w * 0.18f, w * 0.74f)
+            lineTo(w * 0.42f, w * 0.48f)
+            lineTo(w * 0.58f, w * 0.62f)
+            lineTo(w * 0.68f, w * 0.54f)
+            lineTo(w * 0.82f, w * 0.74f)
+        }
+        drawPath(p, color, style = Stroke(st))
+        drawCircle(color, w * 0.06f, center = Offset(w * 0.66f, w * 0.34f))
+    }
+}
+
+/** Voce in cima alla libreria che apre gli sfondi del riposo. */
+@Composable
+private fun WallpapersEntry(onOpen: () -> Unit) {
+    Column(Modifier.padding(top = 6.dp)) {
+        HorizontalDivider(thickness = 1.dp, color = Ink)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(onClick = onOpen),
+        ) {
+            PictureIcon(MaterialTheme.colorScheme.tertiary)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Sfondi del riposo", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                Text("Le immagini che l'X4 mostra quando dorme", fontSize = 12.sp, color = Muted)
+            }
+            Text("›", fontSize = 20.sp, color = Ink)
+        }
+        HorizontalDivider(thickness = 1.dp, color = Rule)
+    }
+}
+
+@Composable
+private fun WallpapersSheet(vm: MainViewModel) {
+    val walls by vm.wallpapers.collectAsStateWithLifecycle()
+    val thumbs by vm.wallThumbs.collectAsStateWithLifecycle()
+    val busy by vm.wallBusy.collectAsStateWithLifecycle()
+    val error by vm.wallError.collectAsStateWithLifecycle()
+    val folder by vm.wallFolder.collectAsStateWithLifecycle()
+    var viewing by remember { mutableStateOf<Wallpaper?>(null) }
+    var toDelete by remember { mutableStateOf<Wallpaper?>(null) }
+    val picker = rememberPicker { vm.addWallpapers(it) }
+    val priority = walls.firstOrNull { it.folder == "/" }
+
+    SheetTitle("Sfondi") {
+        TextButton(onClick = vm::loadWallpapers) { Text("Aggiorna", color = Ink, fontSize = 13.sp) }
+    }
+    Text(
+        if (priority != null) {
+            "C'e' sleep.bmp nella radice: l'X4 mostra sempre quella, le altre restano inutilizzate finche' non la elimini."
+        } else {
+            "Ogni volta che va in riposo l'X4 ne sceglie una a caso" + (folder?.let { " dalla cartella $it" } ?: "") +
+                ". Sull'X4: Impostazioni › Display › Sleep Screen › Custom."
+        },
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        color = Muted,
+    )
+    if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp), color = MaterialTheme.colorScheme.tertiary, trackColor = Track)
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+    if (!busy && error == null && walls.isEmpty()) {
+        Text(
+            "Nessuno sfondo sull'X4. Aggiungi una foto: diventa un BMP 480×800 in scala di grigi, il formato che serve al firmware.",
+            fontFamily = FontFamily.Serif,
+            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+            fontSize = 15.sp,
+        )
+    }
+    walls.chunked(3).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            row.forEach { w ->
+                Column(Modifier.weight(1f).clickable { viewing = w }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WallpaperThumb(thumbs[w.path], Modifier.fillMaxWidth())
+                    Text(
+                        if (w.folder == "/") "sleep.bmp · priorita'" else w.name.substringBeforeLast('.'),
+                        fontSize = 11.sp,
+                        color = if (w.folder == "/") MaterialTheme.colorScheme.tertiary else Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+    Button(
+        onClick = { picker.launch(arrayOf("image/*")) },
+        shape = RoundedCornerShape(0.dp),
+        modifier = Modifier.fillMaxWidth().height(52.dp).padding(top = 4.dp),
+    ) {
+        PlusIcon(MaterialTheme.colorScheme.onPrimary, 18.dp)
+        Spacer(Modifier.width(8.dp))
+        Text("Aggiungi sfondi", fontWeight = FontWeight.SemiBold)
+    }
+
+    viewing?.let { w ->
+        AlertDialog(
+            onDismissRequest = { viewing = null },
+            title = { Text(w.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WallpaperThumb(thumbs[w.path], Modifier.width(210.dp))
+                    Text("${w.path} · ${fmtSize(w.size)}", fontSize = 12.sp, color = Muted)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewing = null
+                    vm.openRemote(w.path, w.name)
+                }) { Text("Apri sul telefono", color = Ink) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    viewing = null
+                    toDelete = w
+                }) { Text("Elimina", color = MaterialTheme.colorScheme.error) }
+            },
+        )
+    }
+    toDelete?.let { w ->
+        AlertDialog(
+            onDismissRequest = { toDelete = null },
+            title = { Text("Eliminare lo sfondo?", style = MaterialTheme.typography.titleMedium) },
+            text = { Text(w.name) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteWallpaper(w)
+                    toDelete = null
+                }) { Text("Elimina", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Annulla", color = Ink) } },
+        )
+    }
+}
+
+/** Miniatura in proporzione 480×800; finche' non arriva mostra un riquadro vuoto. */
+@Composable
+private fun WallpaperThumb(bitmap: android.graphics.Bitmap?, modifier: Modifier) {
+    Box(
+        modifier
+            .aspectRatio(480f / 800f)
+            .background(Paper)
+            .border(1.dp, Rule),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            androidx.compose.foundation.Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            LinearProgressIndicator(modifier = Modifier.width(32.dp).height(2.dp), color = Muted, trackColor = Color.Transparent)
+        }
     }
 }
 

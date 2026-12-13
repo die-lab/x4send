@@ -21,6 +21,9 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
+/** Immagine di sfondo per il riposo dell'X4 (Sleep Screen "Custom"). */
+data class Wallpaper(val path: String, val name: String, val size: Long, val folder: String)
+
 /** Stato del collegamento con l'X4, mostrato nella riga in alto. */
 enum class Conn { Unknown, Connecting, Searching, Connected, Offline }
 
@@ -401,6 +404,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val elapsed = System.currentTimeMillis() - started
             patch(job.id) { it.copy(state = JobState.Done, sent = finalSize, size = finalSize, millis = elapsed, sentName = sendName) }
             if (job.folder != null && job.folder == libPath.value) refreshLib()
+            if (job.folder != null && job.folder == wallFolder.value) loadWallpapers()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -601,6 +605,124 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 libError.value = describe(e)
             }
             refreshLib()
+        }
+    }
+
+    // ---------------------------------------------------------------- sfondi del riposo
+
+    /**
+     * CrossPoint (Sleep Screen = Custom) sceglie a caso un BMP da /.sleep (o /sleep) quando l'X4 va in
+     * riposo; un /sleep.bmp nella radice ha la priorita' su tutto. Vedi USER_GUIDE.md del firmware.
+     */
+    val wallpapers = MutableStateFlow<List<Wallpaper>>(emptyList())
+    val wallThumbs = MutableStateFlow<Map<String, android.graphics.Bitmap>>(emptyMap())
+    val wallBusy = MutableStateFlow(false)
+    val wallError = MutableStateFlow<String?>(null)
+
+    /** Cartella degli sfondi che esiste sull'X4 (null = ancora nessuna). */
+    val wallFolder = MutableStateFlow<String?>(null)
+    private var wallJob: Job? = null
+
+    fun loadWallpapers() {
+        wallJob?.cancel()
+        wallJob = viewModelScope.launch {
+            wallBusy.value = true
+            wallError.value = null
+            try {
+                val h = host.value
+                val root = client.list(h, "/")
+                val found = mutableListOf<Wallpaper>()
+                root.firstOrNull { !it.isDir && it.name.equals("sleep.bmp", ignoreCase = true) }?.let {
+                    found += Wallpaper("/" + it.name, it.name, it.size, "/")
+                }
+                // Il firmware puo' nascondere le cartelle che iniziano col punto: proviamo comunque ad aprirle.
+                val dirs = mutableListOf<String>()
+                for (d in listOf(".sleep", "sleep")) {
+                    val listed = root.any { it.isDir && it.name == d }
+                    val items = try {
+                        client.list(h, "/$d")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (items == null || (!listed && items.isEmpty())) continue
+                    dirs += d
+                    items.filter { !it.isDir && it.name.endsWith(".bmp", ignoreCase = true) }
+                        .sortedBy { it.name.lowercase() }
+                        .forEach { found += Wallpaper("/$d/${it.name}", it.name, it.size, "/$d") }
+                }
+                wallFolder.value = dirs.firstOrNull()?.let { "/$it" }
+                wallpapers.value = found
+                wallBusy.value = false
+                // Miniature una alla volta (l'ESP32 regge una richiesta per volta), salvate in cache.
+                for (w in found) {
+                    if (wallThumbs.value.containsKey(w.path)) continue
+                    thumbFor(w)?.let { b -> wallThumbs.update { it + (w.path to b) } }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                wallError.value = describe(e)
+            } finally {
+                wallBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun thumbFor(w: Wallpaper): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val dir = File(ctx.cacheDir, "sfondi").apply { mkdirs() }
+        val key = (w.path + ":" + w.size).hashCode().toUInt().toString(16)
+        val cached = File(dir, "$key.png")
+        if (cached.exists()) {
+            android.graphics.BitmapFactory.decodeFile(cached.path)?.let { return@withContext it }
+        }
+        val tmp = File(dir, "$key.bmp")
+        try {
+            client.download(host.value, w.path, tmp) {}
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+            val b = android.graphics.BitmapFactory.decodeFile(tmp.path, opts) ?: return@withContext null
+            cached.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            b
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    fun deleteWallpaper(w: Wallpaper) {
+        viewModelScope.launch {
+            try {
+                client.delete(host.value, w.path, false)
+                wallThumbs.update { it - w.path }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                wallError.value = describe(e)
+            }
+            loadWallpapers()
+        }
+    }
+
+    /** Carica nuove immagini come sfondi: le foto diventano BMP 24 bit (formato richiesto dal firmware). */
+    fun addWallpapers(uris: List<Uri>) {
+        viewModelScope.launch {
+            var target = wallFolder.value
+            if (target == null) {
+                try {
+                    client.mkdir(host.value, "/", "sleep")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Gia' esistente o non creabile: l'upload dira' se qualcosa non va.
+                }
+                target = "/sleep"
+                wallFolder.value = target
+            }
+            enqueue(uris, folder = target)
         }
     }
 
