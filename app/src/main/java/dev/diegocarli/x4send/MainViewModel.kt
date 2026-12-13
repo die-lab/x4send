@@ -40,6 +40,8 @@ data class UploadJob(
     val converted: String? = null,
     /** Cartella scelta dalla Libreria ("Carica qui"): vince su cartella base e ordinamento per autore. */
     val folder: String? = null,
+    /** Nome con cui il file e' finito sull'X4 (dopo l'eventuale conversione). */
+    val sentName: String? = null,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -397,7 +399,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 send()
             }
             val elapsed = System.currentTimeMillis() - started
-            patch(job.id) { it.copy(state = JobState.Done, sent = finalSize, size = finalSize, millis = elapsed) }
+            patch(job.id) { it.copy(state = JobState.Done, sent = finalSize, size = finalSize, millis = elapsed, sentName = sendName) }
             if (job.folder != null && job.folder == libPath.value) refreshLib()
         } catch (e: CancellationException) {
             throw e
@@ -478,16 +480,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var openJob: Job? = null
 
     /** Scarica il file dall'X4 nella cache e lo prepara per un'app di lettura sul telefono. */
-    fun openOnPhone(f: RemoteFile) {
+    fun openOnPhone(f: RemoteFile) = openRemote(join(libPath.value, f.name), f.name)
+
+    /** Apre sul telefono un file dell'X4 dato il suo percorso completo (es. dal riquadro "Appena arrivato"). */
+    fun openRemote(fullPath: String, name: String) {
         openJob?.cancel()
         openJob = viewModelScope.launch {
-            opening.value = f.name to 0L
+            opening.value = name to 0L
             openError.value = null
             val dir = File(ctx.cacheDir, "aperti").apply { mkdirs() }
             dir.listFiles()?.forEach { it.delete() }
-            val dest = File(dir, f.name.replace('/', '_'))
+            val dest = File(dir, name.replace('/', '_'))
             try {
-                client.download(host.value, join(libPath.value, f.name), dest) { n -> opening.value = f.name to n }
+                client.download(host.value, fullPath, dest) { n -> opening.value = name to n }
                 openReady.value = dest
             } catch (e: CancellationException) {
                 dest.delete()
@@ -601,7 +606,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- utilita'
 
-    private fun join(parent: String, name: String) = if (parent == "/") "/$name" else "$parent/$name"
+    fun join(parent: String, name: String) = if (parent == "/") "/$name" else "$parent/$name"
 
     private fun normFolder(f: String): String {
         var s = f.trim()

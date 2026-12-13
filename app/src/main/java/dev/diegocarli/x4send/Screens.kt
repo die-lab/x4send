@@ -323,9 +323,36 @@ fun LibraryScreen(
     val dirs = entries.filter { it.isDir }
     val files = entries.filter { !it.isDir }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 6.dp)) {
-            Text("Libreria", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+    val accent = MaterialTheme.colorScheme.tertiary
+    val latest = jobs.lastOrNull { it.state == JobState.Done && it.dest != null }
+    val folderName = path.trim('/').substringAfterLast('/')
+
+    Column(Modifier.fillMaxSize()) {
+        // Riga di stato e icone: tocco sulla riga -> pannello Collegamento.
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 14.dp, top = 8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp).clickable(onClick = onOpenConnection),
+            ) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .then(if (reachable) Modifier.background(accent, CircleShape) else Modifier.border(1.dp, Muted, CircleShape)),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when (conn) {
+                        Conn.Connected -> "X4 collegato"
+                        Conn.Connecting, Conn.Unknown -> "Collegamento…"
+                        Conn.Searching -> "Cerco l'X4…"
+                        Conn.Offline -> "X4 non trovato · riprovo"
+                    },
+                    fontSize = 12.sp,
+                    color = Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             IconButton(onClick = vm::refreshLib, modifier = Modifier.semantics { contentDescription = "Aggiorna" }) { RefreshIcon(Ink) }
             IconButton(
                 onClick = { vm.setTheme(if (dark) 1 else 2) },
@@ -333,76 +360,102 @@ fun LibraryScreen(
             ) { ThemeIcon(Ink) }
             IconButton(onClick = onOpenSettings, modifier = Modifier.semantics { contentDescription = "Impostazioni" }) { GearIcon(Ink) }
         }
-
-        // Riga di stato: tutta toccabile, apre il pannello Collegamento.
-        HorizontalDivider(thickness = 1.dp, color = Ink)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onOpenConnection),
-        ) {
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .then(if (reachable) Modifier.background(Ink, CircleShape) else Modifier.border(1.dp, Ink, CircleShape)),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                when (conn) {
-                    Conn.Connected -> "X4 collegato · $host"
-                    Conn.Connecting, Conn.Unknown -> "Collegamento a $host…"
-                    Conn.Searching -> "Cerco l'X4 sulla rete…"
-                    Conn.Offline -> "X4 non trovato · riprovo da solo"
-                },
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text("Collegamento ›", fontSize = 13.sp, color = Ink, fontWeight = FontWeight.Medium)
-        }
-        HorizontalDivider(thickness = 1.dp, color = Rule)
-
         if (busy || conn == Conn.Connecting || conn == Conn.Searching) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp), color = Ink, trackColor = Track)
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(1.dp), color = accent, trackColor = Color.Transparent)
         } else {
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(1.dp))
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (entries.isEmpty() && (conn == Conn.Offline || conn == Conn.Searching || (!busy && error != null))) {
-                ConnectPanel(
-                    if (conn == Conn.Searching) "Sto cercando l'X4 sulla rete…" else error ?: connection,
-                    searching = conn == Conn.Searching,
-                    onSearch = vm::discover,
-                    onOpenConnection = onOpenConnection,
-                    onGuide = vm::openGuide,
-                )
-            } else {
-                Column(Modifier.fillMaxSize()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 16.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                // Titolo editoriale
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(Modifier.padding(top = 4.dp)) {
                         if (!atRoot) {
-                            TextButton(onClick = vm::upDir, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                                Text("‹ Su", color = Ink, fontSize = 13.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = vm::upDir, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                                    Text("‹ Su", color = Ink, fontSize = 13.sp)
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Breadcrumb(path, Modifier.weight(1f))
                             }
-                            Spacer(Modifier.width(8.dp))
                         }
-                        Breadcrumb(path, Modifier.weight(1f))
-                        TextButton(onClick = { showMkdir = true }) { Text("Nuova cartella", color = Ink, fontSize = 13.sp) }
+                        Text(
+                            if (atRoot) "La tua\nlibreria" else folderName,
+                            style = MaterialTheme.typography.displaySmall,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = if (atRoot) 6.dp else 0.dp),
+                        )
                     }
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
-                    if (!busy && error == null && entries.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Cartella vuota.\nTocca + per aggiungere libri qui.", color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
+                }
+
+                // Appena arrivato: l'ultimo libro inviato in questa sessione.
+                if (latest != null) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        val shown = latest.sentName ?: latest.name
+                        val title = shown.substringBeforeLast('.').replace('_', ' ')
+                        val where = latest.dest!!.trim('/').substringAfterLast('/').ifEmpty { "/" }
+                        Column {
+                            HorizontalDivider(thickness = 1.dp, color = Ink)
+                            Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                Box(
+                                    Modifier
+                                        .width(88.dp)
+                                        .aspectRatio(3f / 4.4f)
+                                        .background(accent)
+                                        .padding(10.dp),
+                                ) {
+                                    Text(title, color = MaterialTheme.colorScheme.onTertiary, fontFamily = FontFamily.Serif, fontSize = 13.sp, lineHeight = 15.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text("APPENA ARRIVATO", color = accent, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 25.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    Text(where, fontFamily = FontFamily.Serif, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, fontSize = 15.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (canOpenOnPhone(shown)) {
+                                        TextButton(
+                                            onClick = { vm.openRemote(vm.join(latest.dest!!, shown), shown) },
+                                            contentPadding = PaddingValues(horizontal = 0.dp),
+                                        ) { Text("Apri sul telefono →", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(thickness = 1.dp, color = Rule)
                         }
                     }
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.fillMaxSize().padding(top = 4.dp),
-                    ) {
+                }
+
+                // Senza X4: spiega cosa fare al posto degli scaffali.
+                if (entries.isEmpty() && (conn == Conn.Offline || conn == Conn.Searching || (!busy && error != null))) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        ConnectPanel(
+                            if (conn == Conn.Searching) "Sto cercando l'X4 sulla rete…" else error ?: connection,
+                            searching = conn == Conn.Searching,
+                            onSearch = vm::discover,
+                            onOpenConnection = onOpenConnection,
+                            onGuide = vm::openGuide,
+                        )
+                    }
+                } else {
+                    error?.let { e ->
+                        item(span = { GridItemSpan(maxLineSpan) }) { Text(e, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+                    }
+                    if (dirs.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("Cartelle", "${dirs.size}") }
                         items(dirs, key = { "d/" + it.name }, span = { GridItemSpan(maxLineSpan) }) { d ->
                             FolderRow(d, onOpen = { vm.openDir(d.name) }, onMore = { actionsFor = d })
+                        }
+                    }
+                    if (files.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            SectionHeader(if (atRoot) "Libri" else folderName, if (files.size == 1) "1 libro" else "${files.size} libri")
                         }
                         items(files, key = { "f/" + it.name }) { f ->
                             Column(
@@ -410,90 +463,90 @@ fun LibraryScreen(
                                     onClick = { if (canOpenOnPhone(f.name)) vm.openOnPhone(f) else actionsFor = f },
                                     onLongClick = { actionsFor = f },
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Cover(f.name, toneFor(f.name))
                                 Text(
                                     "${f.name.substringAfterLast('.', "").uppercase()} · ${fmtSize(f.size)}",
-                                    fontSize = 11.sp,
+                                    fontSize = 10.sp,
                                     color = Muted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(8.dp)) }
+                    }
+                    if (!busy && error == null && entries.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Text(
+                                "Questa cartella e' vuota. Aggiungi il primo libro qui sotto.",
+                                fontFamily = FontFamily.Serif,
+                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                                fontSize = 16.sp,
+                                color = Muted,
+                                modifier = Modifier.padding(top = 24.dp),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Barra in basso: stato degli invii (tocco -> pannello Invii) e pulsante +.
+        // Invio in corso: riga sottile, tocco -> pannello Invii.
         val current = jobs.firstOrNull { it.state == JobState.Uploading || it.state == JobState.Converting }
             ?: jobs.firstOrNull { it.state == JobState.Queued }
         val active = jobs.count { it.state.active() }
         val failed = jobs.count { it.state == JobState.Failed }
-        val done = jobs.count { it.state == JobState.Done }
-        HorizontalDivider(thickness = 1.dp, color = Ink)
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+        if (current != null || failed > 0) {
             Column(
                 Modifier
-                    .weight(1f)
-                    .then(if (jobs.isNotEmpty()) Modifier.clickable(onClick = onOpenQueue) else Modifier),
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenQueue)
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
             ) {
                 if (current != null) {
                     val p = if (current.size > 0) current.sent.toFloat() / current.size else 0f
-                    Row {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(current.name, fontFamily = FontFamily.Serif, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text(
-                            current.name,
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            if (current.state == JobState.Converting) "conversione" else if (current.state == JobState.Uploading) "${(p * 100).toInt()}%" else "in coda",
+                            fontSize = 12.sp,
+                            color = Muted,
                         )
-                        if (current.state == JobState.Uploading) Text("${(p * 100).toInt()}%", fontSize = 13.sp, color = Muted)
+                        if (active > 1) Text(" · +${active - 1}", fontSize = 12.sp, color = Muted)
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     if (current.state == JobState.Uploading) {
-                        LinearProgressIndicator(progress = { p.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(3.dp), color = Ink, trackColor = Track)
+                        LinearProgressIndicator(progress = { p.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(2.dp), color = accent, trackColor = Track)
                     } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp), color = Ink, trackColor = Track)
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp), color = accent, trackColor = Track)
                     }
-                    Text(
-                        (if (current.state == JobState.Converting) "Conversione · " else "") + "$active in invio · dettagli ›",
-                        fontSize = 11.sp,
-                        color = Muted,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                } else if (jobs.isNotEmpty()) {
-                    Text(
-                        if (failed > 0) "$failed non inviati" else "$done inviati",
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 15.sp,
-                        color = if (failed > 0) MaterialTheme.colorScheme.error else Ink,
-                    )
-                    Text("Tocca per i dettagli", fontSize = 12.sp, color = Muted)
                 } else {
-                    Text("Aggiungi libri in", fontSize = 12.sp, color = Muted)
-                    Text(
-                        if (atRoot) (folder + (if (autoSort) " · per autore" else "")) else path,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text("$failed non inviati · tocca per riprovare", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                 }
             }
-            Spacer(Modifier.width(14.dp))
-            Box(
-                Modifier
-                    .size(56.dp)
-                    .background(Ink, RoundedCornerShape(4.dp))
-                    .clickable { picker.launch(arrayOf("*/*")) }
-                    .semantics { contentDescription = "Aggiungi libri" },
-                contentAlignment = Alignment.Center,
-            ) { PlusIcon(MaterialTheme.colorScheme.onPrimary, 26.dp) }
+        }
+
+        // Due pulsanti: Nuova cartella e Aggiungi libri.
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 16.dp),
+        ) {
+            OutlinedButton(
+                onClick = { showMkdir = true },
+                shape = RoundedCornerShape(0.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Ink),
+                modifier = Modifier.weight(1f).height(54.dp),
+            ) { Text("Cartella", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+            Button(
+                onClick = { picker.launch(arrayOf("*/*")) },
+                shape = RoundedCornerShape(0.dp),
+                modifier = Modifier.weight(2f).height(54.dp),
+            ) {
+                PlusIcon(MaterialTheme.colorScheme.onPrimary, 18.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Aggiungi libri", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 
@@ -633,11 +686,23 @@ fun LibraryScreen(
     }
 }
 
+@Composable
+private fun SectionHeader(title: String, count: String) {
+    Column(Modifier.padding(top = 10.dp)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(count, fontSize = 12.sp, color = Muted)
+        }
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider(thickness = 1.dp, color = Ink)
+    }
+}
+
 /** Al posto della griglia quando l'X4 non risponde: spiega cosa fare, senza mandare l'utente altrove. */
 @Composable
 private fun ConnectPanel(error: String, searching: Boolean, onSearch: () -> Unit, onOpenConnection: () -> Unit, onGuide: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 28.dp),
+        Modifier.fillMaxWidth().padding(top = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Collega l'X4", style = MaterialTheme.typography.headlineSmall)
@@ -789,7 +854,7 @@ private fun FolderRow(d: RemoteFile, onOpen: () -> Unit, onMore: () -> Unit) {
 private fun Cover(fileName: String, tone: Tone) {
     val (bg, fg, border) = when (tone) {
         Tone.Ink -> Triple(Ink, MaterialTheme.colorScheme.onPrimary, Ink)
-        Tone.Paper -> Triple(Paper, Ink, Ink)
+        Tone.Paper -> Triple(Paper, Ink, Paper)
         Tone.Mid -> Triple(Mid, MaterialTheme.colorScheme.onSecondary, Mid)
     }
     val title = fileName.substringBeforeLast('.').replace('_', ' ')
@@ -798,8 +863,8 @@ private fun Cover(fileName: String, tone: Tone) {
         Modifier
             .fillMaxWidth()
             .aspectRatio(3f / 4.3f)
-            .background(bg, RoundedCornerShape(2.dp))
-            .border(1.dp, border, RoundedCornerShape(2.dp))
+            .background(bg)
+            .border(1.dp, border)
             .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
