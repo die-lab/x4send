@@ -62,7 +62,15 @@ class MainActivity : ComponentActivity() {
                 IntentCompat.getParcelableArrayListExtra(i, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else -> emptyList()
         }
-        if (uris.isNotEmpty()) {
+        if (uris.isEmpty()) return
+        // Solo foto: chiedi se sono sfondi del riposo o libri/immagini per la libreria.
+        val allImages = uris.all { u ->
+            val t = contentResolver.getType(u) ?: i.type
+            t?.startsWith("image/") == true
+        }
+        if (allImages) {
+            vm.pendingShare.value = uris
+        } else {
             vm.enqueue(uris)
             vm.openQueue.value = true
         }

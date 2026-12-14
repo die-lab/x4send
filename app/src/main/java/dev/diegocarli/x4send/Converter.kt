@@ -84,13 +84,14 @@ object Converter {
     private val HEAD_STYLE = Regex("(heading|titolo|t[ií]tulo|titre|berschrift|kop)\\s*([1-6])", RegexOption.IGNORE_CASE)
     private val ODT_SKIP = setOf("note", "tracked-changes", "annotation", "table-of-content", "alphabetical-index")
 
-    fun convert(ctx: Context, name: String, open: () -> InputStream, dir: File): Converted {
+    /** [fillScreen]: per gli sfondi del riposo l'immagine riempie esattamente lo schermo 480x800 (ritagliata al centro). */
+    fun convert(ctx: Context, name: String, open: () -> InputStream, dir: File, fillScreen: Boolean = false): Converted {
         val ext = Formats.ext(name)
         val base = name.substringBeforeLast('.').trim().ifBlank { "documento" }
         if (ext in Formats.TO_BMP) {
             val out = File.createTempFile("x4img", ".bmp", dir)
             try {
-                Images.toBmp(open, out)
+                Images.toBmp(open, out, fillScreen)
             } catch (e: Throwable) {
                 out.delete()
                 throw e
@@ -662,7 +663,7 @@ object Images {
     private const val W = 480
     private const val H = 800
 
-    fun toBmp(open: () -> InputStream, out: File) {
+    fun toBmp(open: () -> InputStream, out: File, fillScreen: Boolean = false) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         open().use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("immagine non leggibile")
@@ -670,10 +671,24 @@ object Images {
         while (bounds.outWidth / (sample * 2) >= W && bounds.outHeight / (sample * 2) >= H) sample *= 2
         val src = open().use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
             ?: throw IOException("immagine non leggibile")
-        val scale = min(W.toFloat() / src.width, H.toFloat() / src.height).coerceAtMost(1f)
-        val w = max(1, (src.width * scale).roundToInt())
-        val h = max(1, (src.height * scale).roundToInt())
-        val bmp: Bitmap = if (w != src.width || h != src.height) Bitmap.createScaledBitmap(src, w, h, true) else src
+        val bmp: Bitmap
+        val w: Int
+        val h: Int
+        if (fillScreen) {
+            // Riempie 480x800: scala finche' copre tutto lo schermo, poi ritaglia al centro.
+            val scale = max(W.toFloat() / src.width, H.toFloat() / src.height)
+            val sw = max(W, (src.width * scale).roundToInt())
+            val sh = max(H, (src.height * scale).roundToInt())
+            val scaled = Bitmap.createScaledBitmap(src, sw, sh, true)
+            bmp = Bitmap.createBitmap(scaled, (sw - W) / 2, (sh - H) / 2, W, H)
+            w = W
+            h = H
+        } else {
+            val scale = min(W.toFloat() / src.width, H.toFloat() / src.height).coerceAtMost(1f)
+            w = max(1, (src.width * scale).roundToInt())
+            h = max(1, (src.height * scale).roundToInt())
+            bmp = if (w != src.width || h != src.height) Bitmap.createScaledBitmap(src, w, h, true) else src
+        }
 
         val row = (w * 3 + 3) / 4 * 4
         val dataSize = row * h

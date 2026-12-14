@@ -163,6 +163,42 @@ fun App(vm: MainViewModel, dark: Boolean) {
     }
 
     if (showGuide) GuideDialog(onDismiss = vm::closeGuide)
+
+    val share by vm.pendingShare.collectAsStateWithLifecycle()
+    share?.let { uris ->
+        val n = uris.size
+        AlertDialog(
+            onDismissRequest = { vm.pendingShare.value = null },
+            title = { Text(if (n == 1) "Dove mando la foto?" else "Dove mando le $n foto?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            vm.pendingShare.value = null
+                            vm.addWallpapers(uris)
+                            sheet = Sheet.Queue
+                        },
+                        shape = RoundedCornerShape(0.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) { Text("Sfondo del riposo", fontWeight = FontWeight.SemiBold) }
+                    Text("A tutto schermo 480×800, nella cartella degli sfondi dell'X4.", fontSize = 12.sp, color = Muted)
+                    OutlinedButton(
+                        onClick = {
+                            vm.pendingShare.value = null
+                            vm.enqueue(uris)
+                            sheet = Sheet.Queue
+                        },
+                        shape = RoundedCornerShape(0.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Ink),
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) { Text("Libreria", color = Ink) }
+                    Text("Come immagine da guardare sull'X4, nella cartella base.", fontSize = 12.sp, color = Muted)
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { vm.pendingShare.value = null }) { Text("Annulla", color = Ink) } },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -765,7 +801,7 @@ private fun WallpapersSheet(vm: MainViewModel) {
     error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
     if (!busy && error == null && walls.isEmpty()) {
         Text(
-            "Nessuno sfondo sull'X4. Aggiungi una foto: diventa un BMP 480×800 in scala di grigi, il formato che serve al firmware.",
+            "Nessuno sfondo sull'X4. Aggiungi una foto, o condividila da Galleria scegliendo X4 Send: diventa un BMP 480×800 in scala di grigi, il formato che serve al firmware.",
             fontFamily = FontFamily.Serif,
             fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
             fontSize = 15.sp,

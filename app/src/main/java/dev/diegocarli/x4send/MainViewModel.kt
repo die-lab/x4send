@@ -45,6 +45,8 @@ data class UploadJob(
     val folder: String? = null,
     /** Nome con cui il file e' finito sull'X4 (dopo l'eventuale conversione). */
     val sentName: String? = null,
+    /** Sfondo del riposo: l'immagine viene convertita a tutto schermo 480x800. */
+    val wallpaper: Boolean = false,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -64,6 +66,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Tema: 0 = sistema, 1 = chiaro, 2 = scuro. */
     val theme = MutableStateFlow(prefs.theme)
+
+    /** Foto condivise da un'altra app: l'utente sceglie se sono sfondi del riposo o vanno in libreria. */
+    val pendingShare = MutableStateFlow<List<Uri>?>(null)
 
     /** Apre il pannello della coda (es. dopo una condivisione da un'altra app). */
     val openQueue = MutableStateFlow(false)
@@ -275,10 +280,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- coda di upload
 
-    fun enqueue(uris: List<Uri>, folder: String? = null) {
+    fun enqueue(uris: List<Uri>, folder: String? = null, wallpaper: Boolean = false) {
         val added = uris.map { uri ->
             val (name, size) = describeUri(uri)
-            UploadJob(nextId++, uri, name, size, folder = folder)
+            UploadJob(nextId++, uri, name, size, folder = folder, wallpaper = wallpaper)
         }
         if (added.isEmpty()) return
         jobs.update { it + added }
@@ -326,7 +331,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (!Formats.isConvertible(job.name)) throw IOException(Formats.unsupported(job.name))
                 patch(job.id) { it.copy(state = JobState.Converting) }
                 val source = opener
-                val conv = withContext(Dispatchers.IO) { Converter.convert(ctx, job.name, source, ctx.cacheDir) }
+                val conv = withContext(Dispatchers.IO) { Converter.convert(ctx, job.name, source, ctx.cacheDir, fillScreen = job.wallpaper) }
                 temp = conv.file
                 sendName = conv.name
                 size = conv.file.length()
@@ -710,7 +715,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Carica nuove immagini come sfondi: le foto diventano BMP 24 bit (formato richiesto dal firmware). */
     fun addWallpapers(uris: List<Uri>) {
         viewModelScope.launch {
-            var target = wallFolder.value
+            var target = wallFolder.value ?: detectWallFolder()
             if (target == null) {
                 try {
                     client.mkdir(host.value, "/", "sleep")
@@ -722,8 +727,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 target = "/sleep"
                 wallFolder.value = target
             }
-            enqueue(uris, folder = target)
+            enqueue(uris, folder = target, wallpaper = true)
         }
+    }
+
+    /** Cerca /.sleep o /sleep sull'X4 senza caricare le miniature. */
+    private suspend fun detectWallFolder(): String? {
+        val h = host.value
+        val root = try {
+            client.list(h, "/")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        }
+        for (d in listOf(".sleep", "sleep")) {
+            if (root.any { it.isDir && it.name == d }) return "/$d".also { wallFolder.value = it }
+            val items = try {
+                client.list(h, "/$d")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (!items.isNullOrEmpty()) return "/$d".also { wallFolder.value = it }
+        }
+        return null
     }
 
     // ---------------------------------------------------------------- utilita'
